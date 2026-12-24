@@ -3359,7 +3359,7 @@ local function pad(pos, color, labelText)
     p.Name = "pad" .. padCount
     p.Size = Vector3.new(4, 2, 4)
     p.Position = pos
-    p.Transparency = 0.65
+    p.Transparency = 0.75
     p.Anchored = true
     p.CanCollide = false
     p.Color = color
@@ -3398,7 +3398,7 @@ local function target(pos, color)
     t.Name = "target" .. targetCount
     t.Shape = Enum.PartType.Ball
     t.Size = Vector3.new(4, 4, 4)
-    p.Transparency = 0.85
+    t.Transparency = 0.85
     t.Position = pos
     t.Anchored = true
     t.CanCollide = false
