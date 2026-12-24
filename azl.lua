@@ -4387,6 +4387,23 @@ task.spawn(function()
     local hum = char:WaitForChild("Humanoid")
     local hrp = char:WaitForChild("HumanoidRootPart")
 
+    local remote = NET
+    local ballHolder = ReplicatedStorage.workspace.ballHolder
+    local map = Workspace:WaitForChild("map")
+    local tackleArgs = {buffer.fromstring(buffers.base), {{"tackle"}}}
+    local grabBuffer = buffer.fromstring(buffers["grabball"])
+    local gravity = Vector3.new(0, -Workspace.Gravity, 0)
+
+    local TACKLE_RADIUS = 35
+    local GRAB_RADIUS = 7
+    local GRAB_INTERVAL = 0.05
+
+    local enabled, paused = true, false
+    local lastHolder = ballHolder.Value
+    local velSmooth, lastVel = Vector3.zero, Vector3.zero
+    local lastGrab = 0
+    local connections = {}
+
     local gui = Instance.new("ScreenGui")
     gui.ResetOnSpawn = false
     gui.Parent = plr.PlayerGui
@@ -4397,170 +4414,124 @@ task.spawn(function()
     dot.BorderSizePixel = 0
     dot.Parent = gui
 
-    local gkState = {
-        enabled = true,
-        pause = false,
-        look = nil,
-        ballHolder = ReplicatedStorage.workspace.ballHolder,
-        lastHolder = nil,
-        remote = NET,
-        map = Workspace:WaitForChild("map"),
-        GRAVITY = Vector3.new(0, -Workspace.Gravity, 0),
-        velSmooth = Vector3.zero,
-        lastVel = Vector3.zero,
-        tackleArgs = {buffer.fromstring(buffers.base), {{"tackle"}}},
-        emptyBuffer = buffer.fromstring(buffers["grabball"]),
-        magnetBurstActive = false,
-        tackle_radius = 35,
-        terrain = Workspace.Terrain,
-        renderConn = nil,
-        inputConn = nil,
-        holderConn = nil,
-        diedConn = nil,
-        charAddedConn = nil
-    }
+    local look = Instance.new("AlignOrientation")
+    look.Name = "AutoGKLook"
+    look.Mode = Enum.OrientationAlignmentMode.OneAttachment
+    look.Attachment0 = hrp:WaitForChild("RootAttachment")
+    look.Responsiveness = 1200
+    look.MaxTorque = math.huge
+    look.Enabled = false
+    look.Parent = hrp
 
-    local function getBall()
-        local ball = gkState.terrain:FindFirstChild("Ball")
-        if not ball then
-            ball = Workspace:FindFirstChild("Ball", true)
-        end
-        return ball
-    end
-
-    gkState.look = Instance.new("AlignOrientation")
-    gkState.look.Name = "AutoGKLook"
-    gkState.look.Mode = Enum.OrientationAlignmentMode.OneAttachment
-    gkState.look.Attachment0 = hrp:WaitForChild("RootAttachment")
-    gkState.look.Responsiveness = 1200
-    gkState.look.MaxTorque = math.huge
-    gkState.look.Enabled = false
-    gkState.look.Parent = hrp
-
-    gkState.lastHolder = gkState.ballHolder.Value
-
-    local function updateindicator()
-        dot.BackgroundColor3 = gkState.enabled and Color3.fromRGB(0,255,0) or Color3.fromRGB(255,0,0)
+    local function updateIndicator()
+        dot.BackgroundColor3 = enabled and Color3.fromRGB(0, 255, 0) or Color3.fromRGB(255, 0, 0)
     end
 
     local function cleanup()
-        gkState.enabled = false
-        if gkState.renderConn then gkState.renderConn:Disconnect() end
-        if gkState.inputConn then gkState.inputConn:Disconnect() end
-        if gkState.holderConn then gkState.holderConn:Disconnect() end
-        if gkState.diedConn then gkState.diedConn:Disconnect() end
-        if gkState.charAddedConn then gkState.charAddedConn:Disconnect() end
-        if gkState.look then gkState.look:Destroy() end
-        if gui then gui:Destroy() end
+        enabled = false
+        for _, connection in connections do
+            connection:Disconnect()
+        end
+        look:Destroy()
+        gui:Destroy()
     end
 
-    gkState.holderConn = gkState.ballHolder.Changed:Connect(function(cur)
-        if gkState.lastHolder == char and cur == nil then
-            gkState.pause = true
-            task.delay(2.6, function()
-                gkState.pause = false
-            end)
-        end
-        gkState.lastHolder = cur
-    end)
+    local function getBall()
+        return Workspace.Terrain:FindFirstChild("Ball") or Workspace:FindFirstChild("Ball", true)
+    end
 
-    local function predictgoalimpact(pos, vel, accel, goal)
+    local function faceTowards(position)
+        look.Enabled = true
+        look.CFrame = CFrame.lookAt(hrp.Position, Vector3.new(position.X, hrp.Position.Y, position.Z))
+    end
+
+    local function predictGoalImpact(pos, vel, accel, goal)
         if not goal then return nil end
-        local cf = goal.CFrame
-        local normal = cf.LookVector
-        local goalPos = cf.Position
-        local rel = pos - goalPos
+        local normal = goal.CFrame.LookVector
         local a = 0.5 * accel:Dot(normal)
         local b = vel:Dot(normal)
-        local c = rel:Dot(normal)
+        local c = (pos - goal.Position):Dot(normal)
         if math.abs(a) < 1e-6 then
             if math.abs(b) < 1e-6 then return nil end
             local t = -c / b
             return t > 0 and t
         end
-        local disc = b*b - 4*a*c
+        local disc = b * b - 4 * a * c
         if disc < 0 then return nil end
         local sd = math.sqrt(disc)
-        local t1 = (-b - sd) / (2*a)
-        local t2 = (-b + sd) / (2*a)
+        local t1 = (-b - sd) / (2 * a)
+        local t2 = (-b + sd) / (2 * a)
         return (t1 > 0 and t1) or (t2 > 0 and t2)
     end
 
-    gkState.renderConn = RunService.RenderStepped:Connect(function(dt)
-        if not gkState.enabled or gkState.pause or plr.Team == game.Teams.lobby then
-            gkState.look.Enabled = false
-            return
+    table.insert(connections, ballHolder.Changed:Connect(function(current)
+        if lastHolder == char and current == nil then
+            paused = true
+            task.delay(2.6, function()
+                paused = false
+            end)
         end
+        lastHolder = current
+    end))
 
-        local currentHolder = gkState.ballHolder.Value
-
-        if currentHolder == char then
-            gkState.look.Enabled = false
-            return
-        end
-
+    table.insert(connections, RunService.Heartbeat:Connect(function()
+        if not enabled or paused or plr.Team == game.Teams.lobby or ballHolder.Value == char then return end
         local ball = getBall()
-        if currentHolder and currentHolder:FindFirstChild("HumanoidRootPart") then
-            local holderRoot = currentHolder.HumanoidRootPart
-            gkState.look.Enabled = true
-            gkState.look.CFrame = CFrame.lookAt(hrp.Position, Vector3.new(holderRoot.Position.X, hrp.Position.Y, holderRoot.Position.Z))
-            local dist = (hrp.Position - holderRoot.Position).Magnitude
-            if dist <= gkState.tackle_radius then
-                gkState.remote:FireServer(unpack(gkState.tackleArgs))
+        if ball and (hrp.Position - ball.Position).Magnitude <= GRAB_RADIUS and os.clock() - lastGrab >= GRAB_INTERVAL then
+            lastGrab = os.clock()
+            remote:FireServer(grabBuffer)
+        end
+    end))
+
+    table.insert(connections, RunService.RenderStepped:Connect(function(dt)
+        local holder = ballHolder.Value
+        if not enabled or paused or plr.Team == game.Teams.lobby or holder == char then
+            look.Enabled = false
+            return
+        end
+
+        local holderRoot = holder and holder:FindFirstChild("HumanoidRootPart")
+        local ball = getBall()
+
+        if holderRoot then
+            faceTowards(holderRoot.Position)
+            if (hrp.Position - holderRoot.Position).Magnitude <= TACKLE_RADIUS then
+                remote:FireServer(unpack(tackleArgs))
             end
         elseif ball then
-            local rawVel = ball.AssemblyLinearVelocity
-            gkState.velSmooth = gkState.velSmooth:Lerp(rawVel, math.clamp(dt*15, 0, 1))
-            local accel = (gkState.velSmooth - gkState.lastVel) / math.max(dt, 1/240)
-            gkState.lastVel = gkState.velSmooth
-            local goal = (plr.Team == game.Teams.B and gkState.map.Bgoal) or (plr.Team == game.Teams.A and gkState.map.Agoal)
-            local tImpact = predictgoalimpact(ball.Position, gkState.velSmooth, accel, goal)
-            local predicted
-            if tImpact then
-                predicted = ball.Position + gkState.velSmooth * tImpact + 0.5 * accel * tImpact^2
-            else
-                predicted = ball.Position + gkState.velSmooth * 0.25 + 0.5 * gkState.GRAVITY * 0.0625
-            end
-            gkState.look.Enabled = true
-            gkState.look.CFrame = CFrame.lookAt(hrp.Position, Vector3.new(predicted.X, hrp.Position.Y, predicted.Z))
+            velSmooth = velSmooth:Lerp(ball.AssemblyLinearVelocity, math.clamp(dt * 15, 0, 1))
+            local accel = (velSmooth - lastVel) / math.max(dt, 1 / 240)
+            lastVel = velSmooth
+
+            local goal = (plr.Team == game.Teams.B and map.Bgoal) or (plr.Team == game.Teams.A and map.Agoal)
+            local t = predictGoalImpact(ball.Position, velSmooth, accel, goal)
+            local predicted = t and ball.Position + velSmooth * t + 0.5 * accel * t ^ 2
+                or ball.Position + velSmooth * 0.25 + 0.5 * gravity * 0.0625
+            faceTowards(predicted)
+
             local dist = (hrp.Position - ball.Position).Magnitude
-            if dist > gkState.tackle_radius and dist <= 37 and ball.Position.Y > hrp.Position.Y + 4 then
+            if dist > TACKLE_RADIUS and dist <= 37 and ball.Position.Y > hrp.Position.Y + 4 then
                 hum.Jump = true
             end
-            if dist <= gkState.tackle_radius then
-                gkState.remote:FireServer(unpack(gkState.tackleArgs))
-                if not gkState.magnetBurstActive then
-                    gkState.magnetBurstActive = true
-                    task.spawn(function()
-                        local start = os.clock()
-                        while os.clock() - start < 0.897 and gkState.enabled do
-                            gkState.remote:FireServer(gkState.emptyBuffer)
-                            task.wait(0.125)
-                        end
-                        gkState.magnetBurstActive = false
-                    end)
-                end
+            if dist <= TACKLE_RADIUS then
+                remote:FireServer(unpack(tackleArgs))
             end
         else
-            gkState.look.Enabled = false
+            look.Enabled = false
         end
-    end)
+    end))
 
-    gkState.inputConn = UserInputService.InputBegan:Connect(function(input, gameProcessed)
-        if gameProcessed then return end
-        if input.KeyCode == Enum.KeyCode.V then
-            gkState.enabled = not gkState.enabled
-            updateindicator()
-            if not gkState.enabled then
-                gkState.look.Enabled = false
-            end
-        end
-    end)
+    table.insert(connections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
+        if gameProcessed or input.KeyCode ~= Enum.KeyCode.V then return end
+        enabled = not enabled
+        look.Enabled = false
+        updateIndicator()
+    end))
 
-    gkState.diedConn = hum.Died:Connect(cleanup)
-    gkState.charAddedConn = plr.CharacterAdded:Connect(cleanup)
+    table.insert(connections, hum.Died:Connect(cleanup))
+    table.insert(connections, plr.CharacterAdded:Connect(cleanup))
 
-    updateindicator()
+    updateIndicator()
 end)
 end)
 
