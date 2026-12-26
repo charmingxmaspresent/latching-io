@@ -3357,7 +3357,7 @@ local function pad(pos, color, labelText)
     padCount += 1
     local p = Instance.new("Part")
     p.Name = "pad" .. padCount
-    p.Size = Vector3.new(4, 2, 4)
+    p.Size = Vector3.new(6, 2, 6)
     p.Position = pos
     p.Transparency = 0.75
     p.Anchored = true
